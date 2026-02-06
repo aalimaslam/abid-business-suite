@@ -195,6 +195,9 @@ import { type NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/db"
 import * as bcrypt from "bcryptjs"
 import { getJwtSecretKey, verifyAuth } from "./auth-utils"
+import { type AuthUser, checkPermissions } from "./permissions"
+
+export { type AuthUser, checkPermissions }
 
 export async function login(username: string, password: string, rememberMe = false) {
   try {
@@ -287,7 +290,7 @@ export async function logout() {
   return true
 }
 
-export async function getUser() {
+export async function getUser(): Promise<AuthUser | null> {
   const cookieStore = await cookies()
   const token = cookieStore.get("auth-token")?.value
 
@@ -324,11 +327,15 @@ export async function getUser() {
 
   // Aggregate all permissions
   const effectivePermissions = new Set<string>();
+  const detailedPermissions = new Set<string>();
 
   // Add direct user permissions
   user.permissions.forEach(p => {
     if (!p.expiry || p.expiry > new Date()) {
       effectivePermissions.add(p.systemId);
+      if (p.role?.name) {
+        detailedPermissions.add(`${p.systemId}:${p.role.name.toLowerCase()}`);
+      }
     }
   });
 
@@ -337,6 +344,9 @@ export async function getUser() {
     userGroup.group.groupPermissions.forEach(gp => {
       if (!gp.expiry || gp.expiry > new Date()) {
         effectivePermissions.add(gp.systemId);
+        if (gp.role?.name) {
+          detailedPermissions.add(`${gp.systemId}:${gp.role.name.toLowerCase()}`);
+        }
       }
     });
   });
@@ -349,6 +359,7 @@ export async function getUser() {
     role: determineUserRole(user.permissions, user.groups),
     status: user.status,
     permissions: Array.from(effectivePermissions),
+    detailedPermissions: Array.from(detailedPermissions),
     organizationId: user.organizationId,
     organization: user.organization,
   }
@@ -380,83 +391,17 @@ export async function hasPermission(requiredPermission: string, systemId?: strin
     return false
   }
 
-  // If the user has an "admin" role, they have all permissions
-  if (user.role === "admin") {
-    return true;
-  }
-
-  // For generic permissions like "write", "delete", "read", "edit", "manage", check if user has access to the system
-  if (["write", "delete", "read", "edit", "manage"].includes(requiredPermission)) {
-    // If systemId is provided, check if user has access to that specific system
-    if (systemId) {
-      // If user belongs to an organization, check if the system is allowed for that organization
-      if (user.organizationId && user.organization) {
-        if (!user.organization.allowedSystems.includes(systemId)) {
-          return false;
-        }
-      }
-      return user.permissions.includes(systemId);
-    }
-    
-    // If no systemId, check if user has any system access (for generic operations)
-    return user.permissions.length > 0;
-  }
-
-  // For system-specific permissions, check exact match
-  if (user.organizationId && user.organization) {
-    if (!user.organization.allowedSystems.includes(requiredPermission)) {
-      return false;
-    }
-  }
-  return user.permissions.includes(requiredPermission);
+  return checkPermissions(user, requiredPermission, systemId);
 }
 
 // New function to check if user has write permissions for a specific system
 export async function canWrite(systemId: string): Promise<boolean> {
-  const user = await getUser()
-  
-  if (!user) {
-    return false
-  }
-
-  // Admin role has all permissions
-  if (user.role === "admin") {
-    return true
-  }
-
-  // If user belongs to an organization, check if the system is allowed for that organization
-  if (user.organizationId && user.organization) {
-    if (!user.organization.allowedSystems.includes(systemId)) {
-      return false;
-    }
-  }
-
-  // Check if user has access to this specific system
-  return user.permissions.includes(systemId)
+  return hasPermission("write", systemId);
 }
 
 // New function to check if user has delete permissions for a specific system
 export async function canDelete(systemId: string): Promise<boolean> {
-  const user = await getUser()
-  
-  if (!user) {
-    return false
-  }
-
-  // Admin role has all permissions
-  if (user.role === "admin") {
-    return true
-  }
-
-  // If user belongs to an organization, check if the system is allowed for that organization
-  if (user.organizationId && user.organization) {
-    if (!user.organization.allowedSystems.includes(systemId)) {
-      return false;
-    }
-  }
-
-  // Check if user has access to this specific system
-  return user.permissions.includes(systemId)
+  return hasPermission("delete", systemId);
 }
 
 // Fixed handler type definition to accept context parameter
